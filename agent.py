@@ -238,10 +238,10 @@ async def generate_summary(context, gemini_client: genai.Client, file_path: Path
     ext = file_path.suffix.lower()
     if ext not in {".pdf", ".pptx"}:
         print(f"   [Summary Skipped] Unsupported format ({file_path.name})")
-        return
+        return False
     if summary_path.exists():
         print(f"   [Summary Exists] {summary_path.name}")
-        return
+        return False
 
     uploaded = None
     try:
@@ -254,7 +254,7 @@ async def generate_summary(context, gemini_client: genai.Client, file_path: Path
             slide_text = extract_pptx_text(file_path)
             if not slide_text.strip():
                 print(f"   [Summary Skipped] No readable text in {file_path.name}")
-                return
+                return False
             prompt_contents = [f"{SUMMARY_PROMPT}\n\nLecture Slides Content:\n{slide_text}"]
 
         for model_name in FALLBACK_MODELS:
@@ -266,7 +266,7 @@ async def generate_summary(context, gemini_client: genai.Client, file_path: Path
                 await save_as_pdf(context, response.text, file_path.stem, summary_path)
                 print(f"   [PDF Summary Saved! ({model_name})] {summary_path}")
                 time.sleep(4)
-                return
+                return True
             except Exception as e:
                 err_str = str(e)[:160]
                 # Every provider failure degrades to "try the next model" instead of
@@ -277,6 +277,7 @@ async def generate_summary(context, gemini_client: genai.Client, file_path: Path
                 time.sleep(2)
                 continue
         print(f"   [Summary Deferred] All models temporarily busy for {file_path.name}; will retry on next run.")
+        return False
     finally:
         if uploaded is not None:
             try:
@@ -341,7 +342,13 @@ async def main():
 
         print(f"2. Found {len(courses)} total courses.")
 
+        # Counters for the closing report. "All courses synced and summarized!" used
+        # to print unconditionally, which is a lie on a run where every course
+        # failed — exactly the case a log reader needs to spot.
+        stats = {"courses": 0, "new": 0, "skipped": 0, "summaries": 0, "failed": 0}
+
         async def scan_course(course_id: str, course_name: str):
+            stats["courses"] += 1
             print(f"\n--- Checking [{course_name}] ---")
             course_lecture_folder = lectures_dir / course_name
             course_summary_folder = summaries_dir / course_name
@@ -406,10 +413,12 @@ onclick: a.getAttribute('onclick') || ''
                     summary_path = course_summary_folder / f"{dest_path.stem}_Summary.pdf"
 
                     if fno in seen_fnos and dest_path.exists():
+                        stats["skipped"] += 1
                         print(f"   [Skip] Already synced: {raw_name}")
                         if gemini_client and dest_path.suffix.lower() in {".pdf", ".pptx"} and not summary_path.exists():
                             try:
-                                await generate_summary(context, gemini_client, dest_path, summary_path)
+                                if await generate_summary(context, gemini_client, dest_path, summary_path):
+                                    stats["summaries"] += 1
                             except Exception as e:
                                 print(f"   [Summary Error] {raw_name}: {e}")
                         continue
@@ -426,11 +435,13 @@ onclick: a.getAttribute('onclick') || ''
                         continue
                     seen_fnos.add(fno)
                     save_seen_files(seen_fnos)
+                    stats["new"] += 1
                     print(f"   [Saved!] {dest_path}")
 
                     if gemini_client:
                         try:
-                            await generate_summary(context, gemini_client, dest_path, summary_path)
+                            if await generate_summary(context, gemini_client, dest_path, summary_path):
+                                stats["summaries"] += 1
                         except Exception as e:
                             print(f"   [Summary Error] {raw_name}: {e}")
 
@@ -438,12 +449,20 @@ onclick: a.getAttribute('onclick') || ''
             try:
                 await scan_course(course_id, course_name)
             except Exception as e:
+                stats["failed"] += 1
                 # One broken course room must never stop the others from syncing.
                 print(f"   [Course Error] {course_name}: {e} — continuing with the next course")
 
         await browser.close()
 
-    print("\nAll courses synced and summarized!")
+    print(
+        f"\nDone: {stats['courses']} course(s) scanned · {stats['new']} new file(s) downloaded · "
+        f"{stats['skipped']} already synced · {stats['summaries']} summary PDF(s) written"
+    )
+    if stats["failed"]:
+        print(f"{stats['failed']} course(s) failed — see [Course Error] above; this run did NOT fully succeed.")
+    elif stats["courses"] == 0:
+        print("No courses found at all — the login or the 나의 강의 list returned nothing.")
 
 
 if __name__ == "__main__":
