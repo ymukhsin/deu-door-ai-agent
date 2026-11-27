@@ -268,16 +268,21 @@ async def generate_summary(context, gemini_client: genai.Client, file_path: Path
                 time.sleep(4)
                 return
             except Exception as e:
-                err_str = str(e)
-                if "503" in err_str or "429" in err_str or "404" in err_str:
-                    print(f"   [Retrying] {model_name} busy/quota-limited, trying next model...")
-                    time.sleep(2)
-                    continue
-                raise
+                err_str = str(e)[:160]
+                # Every provider failure degrades to "try the next model" instead of
+                # aborting: a transient 400 right after upload, a quota error or a
+                # renamed model must never end the whole sync. If all models fail, no
+                # summary is written, so the file is simply retried on the next run.
+                print(f"   [Retrying] {model_name} failed ({err_str}); trying next model...")
+                time.sleep(2)
+                continue
         print(f"   [Summary Deferred] All models temporarily busy for {file_path.name}; will retry on next run.")
     finally:
         if uploaded is not None:
-            gemini_client.files.delete(name=uploaded.name)
+            try:
+                gemini_client.files.delete(name=uploaded.name)
+            except Exception:
+                pass  # a cleanup failure must not mask the real result
 
 async def main():
     lectures_dir = Path(os.getenv("DOWNLOAD_DIR"))
@@ -295,6 +300,9 @@ async def main():
         browser = await p.chromium.launch(headless=True)
         context = await browser.new_context(accept_downloads=True)
         page = await context.new_page()
+        # DOOR pages settle in 1-2s. A 20s ceiling means a stuck navigation costs one
+        # post instead of the whole run (Playwright's default is 30s).
+        page.set_default_timeout(20000)
 
         print("1. Logging into Dong-eui DOOR...")
         await page.goto(f"{BASE_URL}/Account/Index", wait_until="domcontentloaded")
@@ -333,7 +341,7 @@ async def main():
 
         print(f"2. Found {len(courses)} total courses.")
 
-        for course_id, course_name in courses.items():
+        async def scan_course(course_id: str, course_name: str):
             print(f"\n--- Checking [{course_name}] ---")
             course_lecture_folder = lectures_dir / course_name
             course_summary_folder = summaries_dir / course_name
@@ -360,7 +368,7 @@ onclick: a.getAttribute('onclick') || ''
             top_posts = posts[:3]
             if not top_posts:
                 print("   No posts in 강의자료.")
-                continue
+                return
 
             for post in top_posts:
                 try:
@@ -372,11 +380,17 @@ onclick: a.getAttribute('onclick') || ''
                 js_source = post["onclick"] or post["href"]
                 m = re.search(r"movedetail\([^)]+\)", js_source)
 
-                async with page.expect_navigation(wait_until="domcontentloaded"):
-                    if m:
-                        await page.evaluate(m.group(0))
-                    else:
-                        await page.locator(f"a:has-text({json.dumps(post['title'])})").first.click()
+                # A post that will not open (movedetail changed, a popup instead of a
+                # navigation, a slow page) must cost this post only, never the run.
+                try:
+                    async with page.expect_navigation(wait_until="domcontentloaded"):
+                        if m:
+                            await page.evaluate(m.group(0))
+                        else:
+                            await page.locator(f"a:has-text({json.dumps(post['title'])})").first.click()
+                except Exception as e:
+                    print(f"   [Post Error] {post['title'][:60]}: {e}")
+                    continue
 
                 await page.wait_for_timeout(1000)
                 file_links = page.locator("a[href*='downfile']")
@@ -401,10 +415,15 @@ onclick: a.getAttribute('onclick') || ''
                         continue
 
                     print(f"   [Downloading] {raw_name} ...")
-                    async with page.expect_download() as download_info:
-                        await f_link.click()
-                    download = await download_info.value
-                    await download.save_as(str(dest_path))
+                    try:
+                        async with page.expect_download() as download_info:
+                            await f_link.click()
+                        download = await download_info.value
+                        await download.save_as(str(dest_path))
+                    except Exception as e:
+                        # fno is not recorded as seen, so the next run retries this file.
+                        print(f"   [Download Error] {raw_name}: {e}")
+                        continue
                     seen_fnos.add(fno)
                     save_seen_files(seen_fnos)
                     print(f"   [Saved!] {dest_path}")
@@ -414,6 +433,13 @@ onclick: a.getAttribute('onclick') || ''
                             await generate_summary(context, gemini_client, dest_path, summary_path)
                         except Exception as e:
                             print(f"   [Summary Error] {raw_name}: {e}")
+
+        for course_id, course_name in courses.items():
+            try:
+                await scan_course(course_id, course_name)
+            except Exception as e:
+                # One broken course room must never stop the others from syncing.
+                print(f"   [Course Error] {course_name}: {e} — continuing with the next course")
 
         await browser.close()
 
