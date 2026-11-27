@@ -322,13 +322,18 @@ async def main():
                 if (!courseId) return null;
 
                 const row = e.closest('li, tr, div');
-                const lines = (row ? row.innerText : e.innerText)
+                const raw = (row ? row.innerText : e.innerText)
                     .split('\n')
                     .map(s => s.trim())
-                    .filter(s => s && s !== '정규' && s !== '일반' && !s.startsWith('운영기간'));
+                    .filter(Boolean);
+                // DOOR badges every room: 정규 for a real lecture, 일반 for
+                // 비교과/내부교육 (인권센터, 도서관, 취업지원팀…).
+                const badge = raw.find(s => s === '정규' || s === '일반') || '';
+                const lines = raw.filter(s => s !== '정규' && s !== '일반' && !s.startsWith('운영기간'));
 
                 return {
                     id: courseId,
+                    badge: badge,
                     name: lines.length > 0 ? lines[0] : ('Course_' + courseId)
                 };
             }).filter(Boolean)"""
@@ -336,11 +341,20 @@ async def main():
 
 
         courses = {}
+        skipped_rooms = []
         for c in raw_courses:
-            if c["id"] not in courses:
-                courses[c["id"]] = safe_folder_name(c["name"])
+            if c["id"] in courses:
+                continue
+            # 일반 rooms are 비교과/내부교육; they never carry lecture materials, so
+            # each one is a wasted page load per run. An unknown badge is kept
+            # rather than dropped: if DOOR rewords it, this run should do too much
+            # work, never silently too little.
+            if c.get("badge") == "일반":
+                skipped_rooms.append(c["name"])
+                continue
+            courses[c["id"]] = safe_folder_name(c["name"])
 
-        print(f"2. Found {len(courses)} total courses.")
+        print(f"2. Found {len(courses)} lecture course(s); skipped {len(skipped_rooms)} 비교과/일반 room(s).")
 
         # Counters for the closing report. "All courses synced and summarized!" used
         # to print unconditionally, which is a lie on a run where every course
