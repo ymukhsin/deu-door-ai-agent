@@ -2,12 +2,13 @@ import asyncio
 import json
 import os
 import re
+import time
 from pathlib import Path
 from dotenv import load_dotenv
 from google import genai
+import markdown
 from playwright.async_api import async_playwright
-import time
-
+from pptx import Presentation
 
 # Ensure working directory is always the project folder (for Windows Task Scheduler)
 os.chdir(Path(__file__).resolve().parent)
@@ -23,6 +24,54 @@ SUMMARY_PROMPT = """You are an expert university study assistant. Create clear, 
 4. **Likely Exam Questions & Takeaways** (3-5 concise bullets)
 Keep it clear, accurate, and easy to review before exams."""
 
+FALLBACK_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-3.8-flash",
+]
+
+HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{title}</title>
+  <style>
+    body {{
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Malgun Gothic", sans-serif;
+      line-height: 1.65;
+      color: #1f2937;
+      max-width: 820px;
+      margin: 2rem auto;
+      padding: 0 1.25rem;
+      background: #f9fafb;
+    }}
+    .card {{
+      background: #ffffff;
+      border-radius: 12px;
+      padding: 2rem 2.25rem;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+    }}
+    h1 {{ font-size: 1.65rem; color: #111827; border-bottom: 2px solid #e5e7eb; padding-bottom: 0.5rem; }}
+    h2 {{ font-size: 1.25rem; color: #1d4ed8; margin-top: 1.6rem; }}
+    h3 {{ font-size: 1.05rem; color: #374151; margin-top: 1.2rem; }}
+    ul, ol {{ padding-left: 1.4rem; }}
+    li {{ margin-bottom: 0.4rem; }}
+    code {{ background: #f3f4f6; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.9em; }}
+    pre {{ background: #111827; color: #f9fafb; padding: 1rem; border-radius: 8px; overflow-x: auto; }}
+    pre code {{ background: transparent; color: inherit; padding: 0; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>{title}</h1>
+    {body}
+  </div>
+</body>
+</html>
+"""
+
 def load_seen_files() -> set:
     if STATE_FILE.exists():
         return set(json.loads(STATE_FILE.read_text(encoding="utf-8")))
@@ -34,33 +83,61 @@ def save_seen_files(seen: set):
 def safe_folder_name(name: str) -> str:
     return re.sub(r'[\\/*?:"<>|]', "_", name).strip()
 
-FALLBACK_MODELS = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite",
-    "gemini-3.8-flash",
-]
+def extract_pptx_text(pptx_path: Path) -> str:
+    prs = Presentation(str(pptx_path))
+    slides_output = []
+    for idx, slide in enumerate(prs.slides, start=1):
+        texts = []
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                t = shape.text_frame.text.strip()
+                if t:
+                    texts.append(t)
+        if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+            notes = slide.notes_slide.notes_text_frame.text.strip()
+            if notes:
+                texts.append(f"[Speaker Notes]: {notes}")
+        if texts:
+            slides_output.append(f"--- Slide {idx} ---\n" + "\n".join(texts))
+    return "\n\n".join(slides_output)
 
-def generate_pdf_summary(gemini_client: genai.Client, pdf_path: Path, summary_path: Path):
-    if pdf_path.suffix.lower() != ".pdf":
-        print(f"   [Summary Skipped] Only PDFs are summarized automatically ({pdf_path.name})")
+def save_as_html(md_text: str, source_name: str, summary_path: Path):
+    html_body = markdown.markdown(md_text, extensions=["fenced_code", "tables"])
+    full_html = HTML_TEMPLATE.format(title=source_name, body=html_body)
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(full_html, encoding="utf-8")
+
+def generate_summary(gemini_client: genai.Client, file_path: Path, summary_path: Path):
+    ext = file_path.suffix.lower()
+    if ext not in {".pdf", ".pptx"}:
+        print(f"   [Summary Skipped] Unsupported format ({file_path.name})")
         return
     if summary_path.exists():
         print(f"   [Summary Exists] {summary_path.name}")
         return
 
-    print(f"   [Summarizing] Uploading {pdf_path.name} to Gemini...")
-    uploaded = gemini_client.files.upload(file=str(pdf_path))
+    uploaded = None
     try:
+        if ext == ".pdf":
+            print(f"   [Summarizing PDF] Uploading {file_path.name} to Gemini...")
+            uploaded = gemini_client.files.upload(file=str(file_path))
+            prompt_contents = [uploaded, SUMMARY_PROMPT]
+        else:
+            print(f"   [Summarizing PPTX] Extracting slides from {file_path.name}...")
+            slide_text = extract_pptx_text(file_path)
+            if not slide_text.strip():
+                print(f"   [Summary Skipped] No readable text in {file_path.name}")
+                return
+            prompt_contents = [f"{SUMMARY_PROMPT}\n\nLecture Slides Content:\n{slide_text}"]
+
         for model_name in FALLBACK_MODELS:
             try:
                 response = gemini_client.models.generate_content(
                     model=model_name,
-                    contents=[uploaded, SUMMARY_PROMPT],
+                    contents=prompt_contents,
                 )
-                summary_path.parent.mkdir(parents=True, exist_ok=True)
-                summary_path.write_text(response.text, encoding="utf-8")
-                print(f"   [Summary Saved! ({model_name})] {summary_path}")
+                save_as_html(response.text, file_path.stem, summary_path)
+                print(f"   [HTML Summary Saved! ({model_name})] {summary_path}")
                 time.sleep(4)
                 return
             except Exception as e:
@@ -70,10 +147,10 @@ def generate_pdf_summary(gemini_client: genai.Client, pdf_path: Path, summary_pa
                     time.sleep(2)
                     continue
                 raise
-        print(f"   [Summary Deferred] All models temporarily busy for {pdf_path.name}; will retry on next run.")
+        print(f"   [Summary Deferred] All models temporarily busy for {file_path.name}; will retry on next run.")
     finally:
-        gemini_client.files.delete(name=uploaded.name)
-
+        if uploaded is not None:
+            gemini_client.files.delete(name=uploaded.name)
 
 async def main():
     lectures_dir = Path(os.getenv("DOWNLOAD_DIR"))
@@ -120,7 +197,6 @@ async def main():
                 };
             }).filter(Boolean)"""
         )
-
 
         courses = {}
         for c in raw_courses:
@@ -177,39 +253,33 @@ async def main():
                     href = await f_link.get_attribute("href") or ""
                     match = re.search(r"fno=(\d+)", href)
                     fno = match.group(1) if match else href
-
                     raw_name = safe_folder_name(await f_link.inner_text())
                     dest_path = course_lecture_folder / raw_name
-                    summary_path = course_summary_folder / f"{dest_path.stem}_Summary.md"
-
+                    summary_path = course_summary_folder / f"{dest_path.stem}_Summary.html"
                     if fno in seen_fnos and dest_path.exists():
                         print(f"   [Skip] Already synced: {raw_name}")
-                        # Backfill summary if PDF exists but summary wasn't generated yet
-                        if gemini_client and dest_path.suffix.lower() == ".pdf" and not summary_path.exists():
+                        if gemini_client and dest_path.suffix.lower() in {".pdf", ".pptx"} and not summary_path.exists():
                             try:
-                                generate_pdf_summary(gemini_client, dest_path, summary_path)
+                                generate_summary(gemini_client, dest_path, summary_path)
                             except Exception as e:
                                 print(f"   [Summary Error] {raw_name}: {e}")
                         continue
-
                     print(f"   [Downloading] {raw_name} ...")
                     async with page.expect_download() as download_info:
                         await f_link.click()
                     download = await download_info.value
                     await download.save_as(str(dest_path))
-
                     seen_fnos.add(fno)
                     save_seen_files(seen_fnos)
                     print(f"   [Saved!] {dest_path}")
-
                     if gemini_client:
                         try:
-                            generate_pdf_summary(gemini_client, dest_path, summary_path)
+                            generate_summary(gemini_client, dest_path, summary_path)
                         except Exception as e:
                             print(f"   [Summary Error] {raw_name}: {e}")
-
         await browser.close()
-        print("\nAll courses synced and summarized!")
+    print("\nAll courses synced and summarized!")
+
 
 if __name__ == "__main__":
     asyncio.run(main())
