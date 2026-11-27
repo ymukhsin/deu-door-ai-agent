@@ -97,15 +97,21 @@ async def main():
                 continue
 
             for post in top_posts:
-                await page.goto(ref_url, wait_until="domcontentloaded")
+                try:
+                    await page.goto(ref_url, wait_until="domcontentloaded")
+                except Exception:
+                    await page.wait_for_load_state("domcontentloaded")
                 await page.wait_for_timeout(800)
 
                 js_source = post["onclick"] or post["href"]
                 m = re.search(r"movedetail\([^)]+\)", js_source)
-                if m:
-                    await page.evaluate(m.group(0))
-                else:
-                    await page.locator(f"a:has-text({json.dumps(post['title'])})").first.click()
+                async with page.expect_navigation(wait_until="domcontentloaded"):
+                    if m:
+                        await page.evaluate(m.group(0))
+                    else:
+                        await page.locator(f"a:has-text({json.dumps(post['title'])})").first.click()
+                await page.wait_for_timeout(1000)
+
 
                 await page.wait_for_load_state("domcontentloaded")
                 await page.wait_for_timeout(1000)
