@@ -7,3 +7,5 @@ downloaded.json
 # static/ is intentionally NOT ignored: the KaTeX assets are required for the
 # summary PDFs to render maths offline, so they ship with the repo.
 
+logs/
+windows-task-utf16.xml
