@@ -4,12 +4,24 @@ import os
 import re
 from pathlib import Path
 from dotenv import load_dotenv
+from google import genai
 from playwright.async_api import async_playwright
+import time
 
+
+# Ensure working directory is always the project folder (for Windows Task Scheduler)
+os.chdir(Path(__file__).resolve().parent)
 load_dotenv()
 
 BASE_URL = "https://" + "door" + ".deu.ac.kr"
 STATE_FILE = Path("downloaded.json")
+
+SUMMARY_PROMPT = """You are an expert university study assistant. Create clear, structured exam-ready study notes from this lecture material in Markdown format:
+1. **Core Topic & Overview** (2-3 sentences)
+2. **Key Concepts & Definitions** (bullet points with bold terms)
+3. **Important Formulas, Algorithms, or Code Patterns** (if applicable)
+4. **Likely Exam Questions & Takeaways** (3-5 concise bullets)
+Keep it clear, accurate, and easy to review before exams."""
 
 def load_seen_files() -> set:
     if STATE_FILE.exists():
@@ -22,13 +34,58 @@ def save_seen_files(seen: set):
 def safe_folder_name(name: str) -> str:
     return re.sub(r'[\\/*?:"<>|]', "_", name).strip()
 
-async def main():
-    drive_dir = Path(os.getenv("DOWNLOAD_DIR"))
-    drive_dir.mkdir(parents=True, exist_ok=True)
-    seen_fnos = load_seen_files()
+FALLBACK_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-3.8-flash",
+]
 
+def generate_pdf_summary(gemini_client: genai.Client, pdf_path: Path, summary_path: Path):
+    if pdf_path.suffix.lower() != ".pdf":
+        print(f"   [Summary Skipped] Only PDFs are summarized automatically ({pdf_path.name})")
+        return
+    if summary_path.exists():
+        print(f"   [Summary Exists] {summary_path.name}")
+        return
+
+    print(f"   [Summarizing] Uploading {pdf_path.name} to Gemini...")
+    uploaded = gemini_client.files.upload(file=str(pdf_path))
+    try:
+        for model_name in FALLBACK_MODELS:
+            try:
+                response = gemini_client.models.generate_content(
+                    model=model_name,
+                    contents=[uploaded, SUMMARY_PROMPT],
+                )
+                summary_path.parent.mkdir(parents=True, exist_ok=True)
+                summary_path.write_text(response.text, encoding="utf-8")
+                print(f"   [Summary Saved! ({model_name})] {summary_path}")
+                time.sleep(4)
+                return
+            except Exception as e:
+                err_str = str(e)
+                if "503" in err_str or "429" in err_str or "404" in err_str:
+                    print(f"   [Retrying] {model_name} busy/quota-limited, trying next model...")
+                    time.sleep(2)
+                    continue
+                raise
+        print(f"   [Summary Deferred] All models temporarily busy for {pdf_path.name}; will retry on next run.")
+    finally:
+        gemini_client.files.delete(name=uploaded.name)
+
+
+async def main():
+    lectures_dir = Path(os.getenv("DOWNLOAD_DIR"))
+    summaries_dir = lectures_dir.parent / "DEU_Summaries_Out"
+    lectures_dir.mkdir(parents=True, exist_ok=True)
+    summaries_dir.mkdir(parents=True, exist_ok=True)
+
+    seen_fnos = load_seen_files()
     door_id = os.getenv("DOOR_ID")
     door_pw = os.getenv("DOOR_PW")
+    gemini_key = os.getenv("GEMINI_API_KEY")
+    gemini_client = genai.Client(api_key=gemini_key) if gemini_key else None
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=True)
@@ -43,7 +100,6 @@ async def main():
         await page.wait_for_url(lambda url: "Account/Index" not in url, timeout=15000)
         await page.wait_for_timeout(1500)
 
-        # Grab ALL courses in the left sidebar (both 정규 and 일반) with their real titles
         raw_courses = await page.eval_on_selector_all(
             "a[href*='/CRoom/index/']",
             """els => els.map(e => {
@@ -65,18 +121,19 @@ async def main():
             }).filter(Boolean)"""
         )
 
-        # Deduplicate by course ID while keeping every course in the sidebar
+
         courses = {}
         for c in raw_courses:
             if c["id"] not in courses:
                 courses[c["id"]] = safe_folder_name(c["name"])
 
-        print(f"2. Found {len(courses)} total courses: {list(courses.values())}")
+        print(f"2. Found {len(courses)} total courses.")
 
         for course_id, course_name in courses.items():
             print(f"\n--- Checking [{course_name}] ---")
-            course_folder = drive_dir / course_name
-            course_folder.mkdir(parents=True, exist_ok=True)
+            course_lecture_folder = lectures_dir / course_name
+            course_summary_folder = summaries_dir / course_name
+            course_lecture_folder.mkdir(parents=True, exist_ok=True)
 
             ref_url = f"{BASE_URL}/CRoom/CourseReference/{course_id}"
             await page.goto(ref_url, wait_until="domcontentloaded")
@@ -112,10 +169,6 @@ async def main():
                         await page.locator(f"a:has-text({json.dumps(post['title'])})").first.click()
                 await page.wait_for_timeout(1000)
 
-
-                await page.wait_for_load_state("domcontentloaded")
-                await page.wait_for_timeout(1000)
-
                 file_links = page.locator("a[href*='downfile']")
                 file_count = await file_links.count()
 
@@ -125,12 +178,19 @@ async def main():
                     match = re.search(r"fno=(\d+)", href)
                     fno = match.group(1) if match else href
 
-                    if fno in seen_fnos:
-                        print(f"   [Skip] Already synced: {post['title']}")
-                        continue
-
                     raw_name = safe_folder_name(await f_link.inner_text())
-                    dest_path = course_folder / raw_name
+                    dest_path = course_lecture_folder / raw_name
+                    summary_path = course_summary_folder / f"{dest_path.stem}_Summary.md"
+
+                    if fno in seen_fnos and dest_path.exists():
+                        print(f"   [Skip] Already synced: {raw_name}")
+                        # Backfill summary if PDF exists but summary wasn't generated yet
+                        if gemini_client and dest_path.suffix.lower() == ".pdf" and not summary_path.exists():
+                            try:
+                                generate_pdf_summary(gemini_client, dest_path, summary_path)
+                            except Exception as e:
+                                print(f"   [Summary Error] {raw_name}: {e}")
+                        continue
 
                     print(f"   [Downloading] {raw_name} ...")
                     async with page.expect_download() as download_info:
@@ -142,8 +202,14 @@ async def main():
                     save_seen_files(seen_fnos)
                     print(f"   [Saved!] {dest_path}")
 
+                    if gemini_client:
+                        try:
+                            generate_pdf_summary(gemini_client, dest_path, summary_path)
+                        except Exception as e:
+                            print(f"   [Summary Error] {raw_name}: {e}")
+
         await browser.close()
-        print("\nAll courses synced!")
+        print("\nAll courses synced and summarized!")
 
 if __name__ == "__main__":
     asyncio.run(main())
