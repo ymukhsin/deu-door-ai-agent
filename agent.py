@@ -19,16 +19,32 @@ BASE_URL = "https://" + "door" + ".deu.ac.kr"
 STATE_FILE = Path("downloaded.json")
 KATEX_DIR = (BASE_DIR / "static" / "katex").as_uri()
 
-SUMMARY_PROMPT = """You are an expert university study assistant. Create clear, structured exam-ready study notes from this lecture material in Markdown format:
-1. **Core Topic & Overview** (2-3 sentences)
-2. **Key Concepts & Definitions** (bullet points with bold terms)
-3. **Important Formulas, Algorithms, or Code Patterns** (if applicable)
-4. **Likely Exam Questions & Takeaways** (3-5 concise bullets)
+SUMMARY_PROMPT = """You are an elite university teaching assistant and exam coach. Create high-yield, structured exam-ready study notes from this lecture material in Markdown format.
 
-MATH & CODE FORMATTING RULES:
-- Use standard LaTeX math: `$ ... $` for inline math (e.g., $\\mathbf{u} \\cdot \\mathbf{v} = 0$, $O(n \\log n)$) and `$$ ... $$` on its own line for important display equations, fractions (`\\frac{a}{b}`), roots (`\\sqrt{x}`), and matrices (`\\begin{bmatrix} ... \\end{bmatrix}`).
-- Put all programming code inside fenced code blocks (e.g., ```java or ```php).
-- Keep explanations concise, accurate, and easy to review before exams."""
+STRUCTURE (start directly with `## 1. Core Topic & Overview` — do NOT include a top-level `#` document title):
+## 1. Core Topic & Overview
+- 2–3 sentences explaining what this lecture covers and why it matters.
+
+## 2. Key Concepts & Definitions
+- Bullet points with **bold terms**, clear plain-language definitions, and formal notation where relevant.
+
+## 3. Essential Formulas, Algorithms, or Code Patterns
+- Present key equations, complexity bounds, or clean code snippets clearly (skip if non-technical).
+
+## 4. Worked Example, Real-World Use & Exam Traps
+- **Worked Mini-Example:** 1 brief, concrete step-by-step example showing how to apply the main concept, formula, or code from this lecture.
+- **Real-World Implementation:** 1–2 concise bullets explaining where this concept is used in real-world software, systems, or engineering (e.g., specific algorithms, libraries, products, or industries).
+- **Common Exam Traps:** 2–3 specific mistakes students commonly make on exams for this topic.
+
+## 5. High-Yield Exam Practice (Active Recall)
+- 4–5 likely exam questions formatted as **Q:** followed immediately by a concise **A:** so the student can self-test.
+
+FORMATTING & LANGUAGE RULES:
+- Match the primary language of the lecture slides/PDF (English for English lectures, Korean for Korean lectures).
+- Use standard LaTeX math: `$ ... $` for inline math (e.g., $\\mathbf{u} \\cdot \\mathbf{v} = 0$, $O(n \\log n)$) and `$$ ... $$` on its own line for display equations, fractions (`\\frac{a}{b}`), roots (`\\sqrt{x}`), and matrices (`\\begin{bmatrix} ... \\end{bmatrix}`).
+- Put all programming code inside fenced code blocks (e.g., ```java, ```php, ```cpp, ```sql).
+- Be concise, accurate, and dense with exam value—avoid fluff."""
+
 
 FALLBACK_MODELS = [
     "gemini-3.5-flash-lite",
