@@ -11,11 +11,6 @@ load_dotenv()
 BASE_URL = "https://" + "door" + ".deu.ac.kr"
 STATE_FILE = Path("downloaded.json")
 
-# Add any other course IDs from DOOR URLs (/CRoom/CourseReference/<ID>)
-COURSES = {
-    "객체지향프로그래밍_II": "95227",
-}
-
 def load_seen_files() -> set:
     if STATE_FILE.exists():
         return set(json.loads(STATE_FILE.read_text(encoding="utf-8")))
@@ -23,6 +18,9 @@ def load_seen_files() -> set:
 
 def save_seen_files(seen: set):
     STATE_FILE.write_text(json.dumps(sorted(seen), indent=2), encoding="utf-8")
+
+def safe_folder_name(name: str) -> str:
+    return re.sub(r'[\\/*?:"<>|]', "_", name).strip()
 
 async def main():
     drive_dir = Path(os.getenv("DOWNLOAD_DIR"))
@@ -43,42 +41,89 @@ async def main():
         await page.locator("input[type='password']:visible").first.fill(door_pw)
         await page.locator("a.btnLogin, button:has-text('로그인'), a:has-text('로그인')").first.click()
         await page.wait_for_url(lambda url: "Account/Index" not in url, timeout=15000)
+        await page.wait_for_timeout(1500)
 
-        for course_name, course_id in COURSES.items():
-            print(f"\n2. Checking [{course_name}] for new materials...")
+        # Grab ALL courses in the left sidebar (both 정규 and 일반) with their real titles
+        raw_courses = await page.eval_on_selector_all(
+            "a[href*='/CRoom/index/']",
+            """els => els.map(e => {
+                const href = e.getAttribute('href') || '';
+                const parts = href.split('/CRoom/index/');
+                const courseId = parts.length > 1 ? parts[1].replace(/\\D/g, '') : '';
+                if (!courseId) return null;
+
+                const row = e.closest('li, tr, div');
+                const lines = (row ? row.innerText : e.innerText)
+                    .split('\\n')
+                    .map(s => s.trim())
+                    .filter(s => s && s !== '정규' && s !== '일반' && !s.startsWith('운영기간'));
+
+                return {
+                    id: courseId,
+                    name: lines.length > 0 ? lines[0] : ('Course_' + courseId)
+                };
+            }).filter(Boolean)"""
+        )
+
+        # Deduplicate by course ID while keeping every course in the sidebar
+        courses = {}
+        for c in raw_courses:
+            if c["id"] not in courses:
+                courses[c["id"]] = safe_folder_name(c["name"])
+
+        print(f"2. Found {len(courses)} total courses: {list(courses.values())}")
+
+        for course_id, course_name in courses.items():
+            print(f"\n--- Checking [{course_name}] ---")
             course_folder = drive_dir / course_name
             course_folder.mkdir(parents=True, exist_ok=True)
 
             ref_url = f"{BASE_URL}/CRoom/CourseReference/{course_id}"
             await page.goto(ref_url, wait_until="domcontentloaded")
-            await page.wait_for_timeout(1000)
+            await page.wait_for_timeout(1200)
 
-            # Check only the top 3 newest posts in 강의자료
-            post_selector = "table tbody tr td a"
-            count = min(await page.locator(post_selector).count(), 3)
+            posts = await page.eval_on_selector_all(
+                "a[href*='movedetail'], a[onclick*='movedetail']",
+                """els => els.map(a => ({
+                    title: a.innerText.trim(),
+                    href: a.getAttribute('href') || '',
+                    onclick: a.getAttribute('onclick') || ''
+                })).filter(x => x.title)"""
+            )
 
-            for i in range(count):
+            top_posts = posts[:3]
+            if not top_posts:
+                print("   No posts in 강의자료.")
+                continue
+
+            for post in top_posts:
                 await page.goto(ref_url, wait_until="domcontentloaded")
                 await page.wait_for_timeout(800)
 
-                link = page.locator(post_selector).nth(i)
-                title = (await link.inner_text()).strip()
-                await link.click()
+                js_source = post["onclick"] or post["href"]
+                m = re.search(r"movedetail\([^)]+\)", js_source)
+                if m:
+                    await page.evaluate(m.group(0))
+                else:
+                    await page.locator(f"a:has-text({json.dumps(post['title'])})").first.click()
+
                 await page.wait_for_load_state("domcontentloaded")
                 await page.wait_for_timeout(1000)
 
                 file_links = page.locator("a[href*='downfile']")
-                for f_idx in range(await file_links.count()):
+                file_count = await file_links.count()
+
+                for f_idx in range(file_count):
                     f_link = file_links.nth(f_idx)
                     href = await f_link.get_attribute("href") or ""
                     match = re.search(r"fno=(\d+)", href)
                     fno = match.group(1) if match else href
 
                     if fno in seen_fnos:
-                        print(f"   [Skip] Already downloaded: {title}")
+                        print(f"   [Skip] Already synced: {post['title']}")
                         continue
 
-                    raw_name = (await f_link.inner_text()).strip()
+                    raw_name = safe_folder_name(await f_link.inner_text())
                     dest_path = course_folder / raw_name
 
                     print(f"   [Downloading] {raw_name} ...")
@@ -92,7 +137,7 @@ async def main():
                     print(f"   [Saved!] {dest_path}")
 
         await browser.close()
-        print("\nSync complete!")
+        print("\nAll courses synced!")
 
 if __name__ == "__main__":
     asyncio.run(main())
