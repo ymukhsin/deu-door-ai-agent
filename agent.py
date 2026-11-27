@@ -306,22 +306,25 @@ async def main():
 
         raw_courses = await page.eval_on_selector_all(
             "a[href*='/CRoom/index/']",
-            """els => els.map(e => {
-const href = e.getAttribute('href') || '';
-const parts = href.split('/CRoom/index/');
-const courseId = parts.length > 1 ? parts[1].replace(/\D/g, '') : '';
-if (!courseId) return null;
-const row = e.closest('li, tr, div');
-const lines = (row ? row.innerText : e.innerText)
-.split('\n')
-.map(s => s.trim())
-.filter(s => s && s !== '정규' && s !== '일반' && !s.startsWith('운영기간'));
-return {
-id: courseId,
-name: lines.length > 0 ? lines[0] : ('Course_' + courseId)
-};
-}).filter(Boolean)"""
-        )
+            r"""els => els.map(e => {
+                const href = e.getAttribute('href') || '';
+                const parts = href.split('/CRoom/index/');
+                const courseId = parts.length > 1 ? parts[1].replace(/\D/g, '') : '';
+                if (!courseId) return null;
+
+                const row = e.closest('li, tr, div');
+                const lines = (row ? row.innerText : e.innerText)
+                    .split('\n')
+                    .map(s => s.trim())
+                    .filter(s => s && s !== '정규' && s !== '일반' && !s.startsWith('운영기간'));
+
+                return {
+                    id: courseId,
+                    name: lines.length > 0 ? lines[0] : ('Course_' + courseId)
+                };
+            }).filter(Boolean)"""
+    )
+
 
         courses = {}
         for c in raw_courses:
@@ -349,7 +352,7 @@ onclick: a.getAttribute('onclick') || ''
 })).filter(x => x.title)"""
             )
 
-            top_posts = posts[:3]
+            top_posts = posts[:1]
             if not top_posts:
                 print("   No posts in 강의자료.")
                 continue
