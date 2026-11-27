@@ -352,7 +352,12 @@ onclick: a.getAttribute('onclick') || ''
 })).filter(x => x.title)"""
             )
 
-            top_posts = posts[:1]
+            # Newest three posts per course. One is not enough: a post that carries
+            # no attachment (plain notice, "exam next week" text) would hide the
+            # files below it for good, and two materials posted the same day would
+            # mean the older one is never fetched. Three covers a normal posting
+            # burst without opening every detail page.
+            top_posts = posts[:3]
             if not top_posts:
                 print("   No posts in 강의자료.")
                 continue
