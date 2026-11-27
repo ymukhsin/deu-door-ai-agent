@@ -18,6 +18,7 @@ load_dotenv()
 BASE_URL = "https://" + "door" + ".deu.ac.kr"
 STATE_FILE = Path("downloaded.json")
 KATEX_DIR = (BASE_DIR / "static" / "katex").as_uri()
+KATEX_JS = BASE_DIR / "static" / "katex" / "katex.min.js"
 
 SUMMARY_PROMPT = """You are an elite university teaching assistant and exam coach. Create high-yield, structured exam-ready study notes from this lecture material in Markdown format.
 
@@ -235,6 +236,12 @@ async def save_as_pdf(context, md_text: str, source_name: str, pdf_output_path: 
             tmp_html.unlink()
 
 async def generate_summary(context, gemini_client: genai.Client, file_path: Path, summary_path: Path):
+    if not KATEX_JS.exists():
+        # Without KaTeX the page throws on renderMathInElement, window.__katexDone is
+        # never set, and every file burns a 10s wait_for_function timeout for no
+        # stated reason. Say what is wrong and skip.
+        print("   [Summary Skipped] static/katex is missing — PDF notes cannot render maths.")
+        return False
     ext = file_path.suffix.lower()
     if ext not in {".pdf", ".pptx"}:
         print(f"   [Summary Skipped] Unsupported format ({file_path.name})")
@@ -290,6 +297,9 @@ async def main():
     summaries_dir = lectures_dir.parent / "DEU_Summaries_Out"
     lectures_dir.mkdir(parents=True, exist_ok=True)
     summaries_dir.mkdir(parents=True, exist_ok=True)
+
+    if not KATEX_JS.exists():
+        print("WARNING: static/katex is missing — summary PDFs will be skipped (maths cannot render).")
 
     seen_fnos = load_seen_files()
     door_id = os.getenv("DOOR_ID")

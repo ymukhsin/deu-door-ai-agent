@@ -4,4 +4,6 @@ __pycache__/
 downloaded_posts.json
 workspace/
 downloaded.json
-static/
+# static/ is intentionally NOT ignored: the KaTeX assets are required for the
+# summary PDFs to render maths offline, so they ship with the repo.
+
