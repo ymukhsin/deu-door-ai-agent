@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from dotenv import load_dotenv
@@ -9,6 +10,18 @@ from google import genai
 import markdown
 from playwright.async_api import async_playwright
 from pptx import Presentation
+
+# A scheduled task runs with stdout redirected (which falls back to the ANSI codepage)
+# or with no console at all (pythonw, where the stream is simply None). Under the
+# first, the very first Korean course name raises UnicodeEncodeError; under the
+# second, print() itself raises. Normalise both so an unattended run behaves the
+# same as a terminal run.
+for _name in ("stdout", "stderr"):
+    _stream = getattr(sys, _name)
+    if _stream is None:
+        setattr(sys, _name, open(os.devnull, "w", encoding="utf-8"))
+    elif hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 # Ensure working directory is always the project folder (for Windows Task Scheduler)
 BASE_DIR = Path(__file__).resolve().parent
