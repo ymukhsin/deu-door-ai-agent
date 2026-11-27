@@ -11,18 +11,24 @@ from playwright.async_api import async_playwright
 from pptx import Presentation
 
 # Ensure working directory is always the project folder (for Windows Task Scheduler)
-os.chdir(Path(__file__).resolve().parent)
+BASE_DIR = Path(__file__).resolve().parent
+os.chdir(BASE_DIR)
 load_dotenv()
 
 BASE_URL = "https://" + "door" + ".deu.ac.kr"
 STATE_FILE = Path("downloaded.json")
+KATEX_DIR = (BASE_DIR / "static" / "katex").as_uri()
 
 SUMMARY_PROMPT = """You are an expert university study assistant. Create clear, structured exam-ready study notes from this lecture material in Markdown format:
 1. **Core Topic & Overview** (2-3 sentences)
 2. **Key Concepts & Definitions** (bullet points with bold terms)
 3. **Important Formulas, Algorithms, or Code Patterns** (if applicable)
 4. **Likely Exam Questions & Takeaways** (3-5 concise bullets)
-Keep it clear, accurate, and easy to review before exams."""
+
+MATH & CODE FORMATTING RULES:
+- Use standard LaTeX math: `$ ... $` for inline math (e.g., $\\mathbf{u} \\cdot \\mathbf{v} = 0$, $O(n \\log n)$) and `$$ ... $$` on its own line for important display equations, fractions (`\\frac{a}{b}`), roots (`\\sqrt{x}`), and matrices (`\\begin{bmatrix} ... \\end{bmatrix}`).
+- Put all programming code inside fenced code blocks (e.g., ```java or ```php).
+- Keep explanations concise, accurate, and easy to review before exams."""
 
 FALLBACK_MODELS = [
     "gemini-3.5-flash-lite",
@@ -35,39 +41,95 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>{title}</title>
+  <link rel="stylesheet" href="{katex_dir}/katex.min.css" />
+  <script src="{katex_dir}/katex.min.js"></script>
+  <script src="{katex_dir}/contrib/auto-render.min.js"></script>
   <style>
+    @page {{
+      size: A4;
+      margin: 18mm 16mm 18mm 16mm;
+    }}
     body {{
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Malgun Gothic", sans-serif;
       line-height: 1.65;
-      color: #1f2937;
-      max-width: 820px;
-      margin: 2rem auto;
-      padding: 0 1.25rem;
-      background: #f9fafb;
+      color: #111827;
+      font-size: 11pt;
+      margin: 0;
+      padding: 0;
     }}
-    .card {{
-      background: #ffffff;
-      border-radius: 12px;
-      padding: 2rem 2.25rem;
-      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+    h1 {{
+      font-size: 18pt;
+      color: #0f172a;
+      border-bottom: 2px solid #2563eb;
+      padding-bottom: 6px;
+      margin-top: 0;
+      margin-bottom: 14px;
     }}
-    h1 {{ font-size: 1.65rem; color: #111827; border-bottom: 2px solid #e5e7eb; padding-bottom: 0.5rem; }}
-    h2 {{ font-size: 1.25rem; color: #1d4ed8; margin-top: 1.6rem; }}
-    h3 {{ font-size: 1.05rem; color: #374151; margin-top: 1.2rem; }}
-    ul, ol {{ padding-left: 1.4rem; }}
-    li {{ margin-bottom: 0.4rem; }}
-    code {{ background: #f3f4f6; padding: 0.15rem 0.4rem; border-radius: 4px; font-size: 0.9em; }}
-    pre {{ background: #111827; color: #f9fafb; padding: 1rem; border-radius: 8px; overflow-x: auto; }}
+    h2 {{
+      font-size: 13.5pt;
+      color: #1d4ed8;
+      margin-top: 18px;
+      margin-bottom: 8px;
+      page-break-after: avoid;
+    }}
+    h3 {{
+      font-size: 11.5pt;
+      color: #1e293b;
+      margin-top: 14px;
+      margin-bottom: 6px;
+      page-break-after: avoid;
+    }}
+    ul, ol {{ padding-left: 20px; margin-top: 4px; margin-bottom: 10px; }}
+    li {{ margin-bottom: 6px; }}
+    p {{ margin-top: 4px; margin-bottom: 8px; }}
+    .katex-display {{
+      margin: 10px 0;
+      padding: 8px 12px;
+      background: #f8fafc;
+      border-left: 3px solid #2563eb;
+      border-radius: 4px;
+      overflow-x: auto;
+      page-break-inside: avoid;
+    }}
+    code {{
+      background: #f1f5f9;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 9.5pt;
+    }}
+    pre {{
+      background: #0f172a;
+      color: #f8fafc;
+      padding: 10px 12px;
+      border-radius: 6px;
+      font-size: 9pt;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      page-break-inside: avoid;
+    }}
     pre code {{ background: transparent; color: inherit; padding: 0; }}
+    table {{ border-collapse: collapse; width: 100%; margin: 10px 0; page-break-inside: avoid; }}
+    th, td {{ border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; font-size: 10pt; }}
+    th {{ background: #f1f5f9; font-weight: 600; }}
   </style>
 </head>
 <body>
-  <div class="card">
-    <h1>{title}</h1>
-    {body}
-  </div>
+  <h1>{title}</h1>
+  {body}
+  <script>
+    renderMathInElement(document.body, {{
+      delimiters: [
+        {{left: '$$', right: '$$', display: true}},
+        {{left: '$', right: '$', display: false}},
+        {{left: '\\\\(', right: '\\\\)', display: false}},
+        {{left: '\\\\[', right: '\\\\]', display: true}}
+      ],
+      throwOnError: false
+    }});
+    window.__katexDone = true;
+  </script>
 </body>
 </html>
 """
@@ -101,13 +163,62 @@ def extract_pptx_text(pptx_path: Path) -> str:
             slides_output.append(f"--- Slide {idx} ---\n" + "\n".join(texts))
     return "\n\n".join(slides_output)
 
-def save_as_html(md_text: str, source_name: str, summary_path: Path):
-    html_body = markdown.markdown(md_text, extensions=["fenced_code", "tables"])
-    full_html = HTML_TEMPLATE.format(title=source_name, body=html_body)
-    summary_path.parent.mkdir(parents=True, exist_ok=True)
-    summary_path.write_text(full_html, encoding="utf-8")
+def build_html_document(md_text: str, source_name: str) -> str:
+    # 1. Stash fenced & inline code blocks so PHP $vars or underscores aren't touched
+    code_blocks = []
+    def _stash_code(match):
+        code_blocks.append(match.group(0))
+        return f"@@CODE_{len(code_blocks) - 1}@@"
 
-def generate_summary(gemini_client: genai.Client, file_path: Path, summary_path: Path):
+    protected_md = re.sub(r"```.*?```|`[^`\n]+`", _stash_code, md_text, flags=re.DOTALL)
+
+    # 2. Stash LaTeX math blocks before Markdown parses underscores
+    math_blocks = []
+    def _stash_math(match):
+        math_blocks.append(match.group(0))
+        return f"@@MATH_{len(math_blocks) - 1}@@"
+
+    protected_md = re.sub(
+        r"\$\$.*?\$\$|\\\[.*?\\\]|\$[^\$\n]+?\$|\\\(.*?\\\)",
+        _stash_math,
+        protected_md,
+        flags=re.DOTALL,
+    )
+
+    # 3. Restore code blocks for Markdown rendering
+    for idx, block in enumerate(code_blocks):
+        protected_md = protected_md.replace(f"@@CODE_{idx}@@", block)
+
+    html_body = markdown.markdown(protected_md, extensions=["fenced_code", "tables"])
+
+    # 4. Restore raw LaTeX blocks untouched for KaTeX
+    for idx, block in enumerate(math_blocks):
+        html_body = html_body.replace(f"@@MATH_{idx}@@", block)
+
+    return HTML_TEMPLATE.format(title=source_name, katex_dir=KATEX_DIR, body=html_body)
+
+async def save_as_pdf(context, md_text: str, source_name: str, pdf_output_path: Path):
+    full_html = build_html_document(md_text, source_name)
+    tmp_html = BASE_DIR / "_tmp_render.html"
+    tmp_html.write_text(full_html, encoding="utf-8")
+
+    pdf_page = await context.new_page()
+    try:
+        await pdf_page.goto(tmp_html.as_uri(), wait_until="load")
+        await pdf_page.wait_for_function("window.__katexDone === true", timeout=10000)
+        await pdf_page.evaluate("document.fonts.ready")
+        pdf_output_path.parent.mkdir(parents=True, exist_ok=True)
+        await pdf_page.pdf(
+            path=str(pdf_output_path),
+            format="A4",
+            print_background=True,
+        )
+    finally:
+        await pdf_page.close()
+        if tmp_html.exists():
+            tmp_html.unlink()
+
+async def generate_summary(context, gemini_client: genai.Client, file_path: Path, summary_path: Path):
     ext = file_path.suffix.lower()
     if ext not in {".pdf", ".pptx"}:
         print(f"   [Summary Skipped] Unsupported format ({file_path.name})")
@@ -136,8 +247,8 @@ def generate_summary(gemini_client: genai.Client, file_path: Path, summary_path:
                     model=model_name,
                     contents=prompt_contents,
                 )
-                save_as_html(response.text, file_path.stem, summary_path)
-                print(f"   [HTML Summary Saved! ({model_name})] {summary_path}")
+                await save_as_pdf(context, response.text, file_path.stem, summary_path)
+                print(f"   [PDF Summary Saved! ({model_name})] {summary_path}")
                 time.sleep(4)
                 return
             except Exception as e:
@@ -180,22 +291,20 @@ async def main():
         raw_courses = await page.eval_on_selector_all(
             "a[href*='/CRoom/index/']",
             """els => els.map(e => {
-                const href = e.getAttribute('href') || '';
-                const parts = href.split('/CRoom/index/');
-                const courseId = parts.length > 1 ? parts[1].replace(/\\D/g, '') : '';
-                if (!courseId) return null;
-
-                const row = e.closest('li, tr, div');
-                const lines = (row ? row.innerText : e.innerText)
-                    .split('\\n')
-                    .map(s => s.trim())
-                    .filter(s => s && s !== '정규' && s !== '일반' && !s.startsWith('운영기간'));
-
-                return {
-                    id: courseId,
-                    name: lines.length > 0 ? lines[0] : ('Course_' + courseId)
-                };
-            }).filter(Boolean)"""
+const href = e.getAttribute('href') || '';
+const parts = href.split('/CRoom/index/');
+const courseId = parts.length > 1 ? parts[1].replace(/\D/g, '') : '';
+if (!courseId) return null;
+const row = e.closest('li, tr, div');
+const lines = (row ? row.innerText : e.innerText)
+.split('\n')
+.map(s => s.trim())
+.filter(s => s && s !== '정규' && s !== '일반' && !s.startsWith('운영기간'));
+return {
+id: courseId,
+name: lines.length > 0 ? lines[0] : ('Course_' + courseId)
+};
+}).filter(Boolean)"""
         )
 
         courses = {}
@@ -218,10 +327,10 @@ async def main():
             posts = await page.eval_on_selector_all(
                 "a[href*='movedetail'], a[onclick*='movedetail']",
                 """els => els.map(a => ({
-                    title: a.innerText.trim(),
-                    href: a.getAttribute('href') || '',
-                    onclick: a.getAttribute('onclick') || ''
-                })).filter(x => x.title)"""
+title: a.innerText.trim(),
+href: a.getAttribute('href') || '',
+onclick: a.getAttribute('onclick') || ''
+})).filter(x => x.title)"""
             )
 
             top_posts = posts[:3]
@@ -234,17 +343,18 @@ async def main():
                     await page.goto(ref_url, wait_until="domcontentloaded")
                 except Exception:
                     await page.wait_for_load_state("domcontentloaded")
-                await page.wait_for_timeout(800)
 
+                await page.wait_for_timeout(800)
                 js_source = post["onclick"] or post["href"]
                 m = re.search(r"movedetail\([^)]+\)", js_source)
+
                 async with page.expect_navigation(wait_until="domcontentloaded"):
                     if m:
                         await page.evaluate(m.group(0))
                     else:
                         await page.locator(f"a:has-text({json.dumps(post['title'])})").first.click()
-                await page.wait_for_timeout(1000)
 
+                await page.wait_for_timeout(1000)
                 file_links = page.locator("a[href*='downfile']")
                 file_count = await file_links.count()
 
@@ -255,15 +365,17 @@ async def main():
                     fno = match.group(1) if match else href
                     raw_name = safe_folder_name(await f_link.inner_text())
                     dest_path = course_lecture_folder / raw_name
-                    summary_path = course_summary_folder / f"{dest_path.stem}_Summary.html"
+                    summary_path = course_summary_folder / f"{dest_path.stem}_Summary.pdf"
+
                     if fno in seen_fnos and dest_path.exists():
                         print(f"   [Skip] Already synced: {raw_name}")
                         if gemini_client and dest_path.suffix.lower() in {".pdf", ".pptx"} and not summary_path.exists():
                             try:
-                                generate_summary(gemini_client, dest_path, summary_path)
+                                await generate_summary(context, gemini_client, dest_path, summary_path)
                             except Exception as e:
                                 print(f"   [Summary Error] {raw_name}: {e}")
                         continue
+
                     print(f"   [Downloading] {raw_name} ...")
                     async with page.expect_download() as download_info:
                         await f_link.click()
@@ -272,14 +384,18 @@ async def main():
                     seen_fnos.add(fno)
                     save_seen_files(seen_fnos)
                     print(f"   [Saved!] {dest_path}")
+
                     if gemini_client:
                         try:
-                            generate_summary(gemini_client, dest_path, summary_path)
+                            await generate_summary(context, gemini_client, dest_path, summary_path)
                         except Exception as e:
                             print(f"   [Summary Error] {raw_name}: {e}")
+
         await browser.close()
+
     print("\nAll courses synced and summarized!")
 
 
 if __name__ == "__main__":
     asyncio.run(main())
+    
