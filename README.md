@@ -25,14 +25,20 @@ course name can raise `UnicodeEncodeError` (the script also forces UTF-8 at impo
 
 ## Daily schedule
 
-Task Scheduler task **DEU DOOR lecture sync**, daily at **22:30** local time,
-running `run_daily.bat`.
+Task Scheduler task **DEU DOOR lecture sync**, daily at **22:30** local time.
 
 - **Runs as the logged-on user (Interactive).** `G:` is the Google Drive virtual
   drive and exists only inside your session, so a logged-off machine cannot run
   this — a locked screen is fine.
 - **WakeToRun + StartWhenAvailable:** if the laptop is asleep at 22:30 the task
-  runs on wake instead of being skipped.
+  runs on wake instead of being skipped. A missed run (logged off / shut down)
+  fires at the next logon rather than being lost.
+- **No console window.** The task launches `wscript.exe run_hidden.vbs`, which
+  runs `run_daily.bat` with WSH window style 0 (hidden) and `bWaitOnReturn=True`,
+  so the batch's exit code still becomes the task's Last Result. Pointing the task
+  at the `.bat` directly makes Windows spawn `cmd.exe`, which pops a visible black
+  console — and `<Hidden>` in the task XML does **not** suppress that, it only
+  hides the task from the Task Scheduler UI.
 - **Execution limit 2h.** A normal run is ~1 min; the first run of a semester
   (everything new, every summary generated) can take ~20 min.
 - **Log:** `logs\agent.log`, one block per run, ending in `exit=<code>`.

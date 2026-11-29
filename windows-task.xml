@@ -41,7 +41,8 @@
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>C:\Users\hp\Desktop\deu-door-ai-agent\run_daily.bat</Command>
+      <Command>C:\Windows\System32\wscript.exe</Command>
+      <Arguments>"C:\Users\hp\Desktop\deu-door-ai-agent\run_hidden.vbs"</Arguments>
       <WorkingDirectory>C:\Users\hp\Desktop\deu-door-ai-agent</WorkingDirectory>
     </Exec>
   </Actions>
