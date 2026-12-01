@@ -63,4 +63,24 @@ schtasks /create /tn "DEU DOOR lecture sync" /xml <abs path>\windows-task-utf16.
 - Windows Python with `venv\` containing playwright (+ chromium), google-genai,
   python-dotenv, markdown, python-pptx
 - `static/katex/` — committed; without it summary PDFs cannot render maths
-- `.env`: `DOOR_ID`, `DOOR_PW`, `GEMINI_API_KEY`, `DOWNLOAD_DIR`
+- `.env`: `DOOR_ID`, `DOOR_PW`, `GEMINI_API_KEY`, `DOWNLOAD_DIR`, plus
+  `AGENT_REPORT_URL` / `AGENT_REPORT_KEY` for the nightly Telegram report
+
+## Notifications
+
+Every run posts one line to `@door_deubot` through the `door-probe` Worker —
+`0 new · 0 summaries · 16 synced · 6 course(s) · 63s` — including nights where
+nothing changed, so silence always means the job did not run.
+
+The agent holds **no bot token**. It POSTs counts to
+`https://door-probe.ymukhsinjon.workers.dev/agent` with an `X-Agent-Key` header,
+and the Worker (which does hold the token) sends the message. Only the shared key
+lives on this machine, inside the ACL-restricted `.env`.
+
+Two operational notes:
+
+- A crashed run reports `crashed: <type>: <message>` before re-raising, so a
+  traceback in a hidden console is still visible on Telegram.
+- `notify()` sets a descriptive `User-Agent`. Cloudflare answers **403** to the
+  default `Python-urllib/x.y` agent, which looks exactly like a bad key.
+

@@ -1,3 +1,4 @@
+import urllib.request
 import asyncio
 import json
 import os
@@ -305,7 +306,55 @@ async def generate_summary(context, gemini_client: genai.Client, file_path: Path
             except Exception:
                 pass  # a cleanup failure must not mask the real result
 
+def notify(stats, duration_s, error=None):
+    """Post the run summary to the door-probe Worker, which sends the Telegram
+    message. No bot token lives here: the Worker holds it, this machine only has
+    a shared key. Never raises — a failed notification must not fail the sync."""
+    url = os.getenv("AGENT_REPORT_URL")
+    key = os.getenv("AGENT_REPORT_KEY")
+    if not url or not key:
+        print("   [Notify] AGENT_REPORT_URL / AGENT_REPORT_KEY not set — skipping")
+        return False
+
+    payload = {
+        "courses": stats.get("courses", 0),
+        "new": stats.get("new", 0),
+        "synced": stats.get("skipped", 0),
+        "summaries": stats.get("summaries", 0),
+        "failed": stats.get("failed", 0),
+        "durationS": round(duration_s),
+        "names": list(stats.get("names", []))[:5],
+    }
+    if error:
+        payload["error"] = error
+
+    try:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                # Cloudflare answers 403 to the default "Python-urllib/x.y" agent
+                # (bot heuristic); a descriptive one passes. Do not remove.
+                "User-Agent": "deu-door-agent/1.0 (Windows scheduled task)",
+                "X-Agent-Key": key,
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=20) as r:
+            status = r.status
+            body = json.loads(r.read().decode("utf-8") or "{}")
+        ok = bool(body.get("ok"))
+        print(f"   [Notify] {'sent' if ok else 'rejected'} (HTTP {status})")
+        return ok
+    except Exception as e:
+        print(f"   [Notify] failed: {e}")
+        return False
+
+
 async def main():
+    started = time.time()
     lectures_dir = Path(os.getenv("DOWNLOAD_DIR"))
     summaries_dir = lectures_dir.parent / "DEU_Summaries_Out"
     lectures_dir.mkdir(parents=True, exist_ok=True)
@@ -382,7 +431,7 @@ async def main():
         # Counters for the closing report. "All courses synced and summarized!" used
         # to print unconditionally, which is a lie on a run where every course
         # failed — exactly the case a log reader needs to spot.
-        stats = {"courses": 0, "new": 0, "skipped": 0, "summaries": 0, "failed": 0}
+        stats = {"courses": 0, "new": 0, "skipped": 0, "summaries": 0, "failed": 0, "names": []}
 
         async def scan_course(course_id: str, course_name: str):
             stats["courses"] += 1
@@ -473,6 +522,7 @@ onclick: a.getAttribute('onclick') || ''
                     seen_fnos.add(fno)
                     save_seen_files(seen_fnos)
                     stats["new"] += 1
+                    stats["names"].append(raw_name)
                     print(f"   [Saved!] {dest_path}")
 
                     if gemini_client:
@@ -501,7 +551,17 @@ onclick: a.getAttribute('onclick') || ''
     elif stats["courses"] == 0:
         print("No courses found at all — the login or the 나의 강의 list returned nothing.")
 
+    notify(stats, time.time() - started)
+
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    _t0 = time.time()
+    try:
+        asyncio.run(main())
+    except Exception as e:
+        # Without this the task dies with a traceback in a hidden console and the
+        # only witness is a log nobody reads.
+        notify({"courses": 0, "new": 0, "skipped": 0, "summaries": 0, "failed": 0},
+               time.time() - _t0, error=f"crashed: {type(e).__name__}: {e}")
+        raise
     
