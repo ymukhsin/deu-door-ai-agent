@@ -4,7 +4,12 @@
 ' this script's exit code, which Task Scheduler records as Last Result.
 ' Do NOT point the task at run_daily.bat directly: Windows then spawns cmd.exe,
 ' which pops a visible console, and <Hidden> in the task XML does not stop it.
-Dim sh, rc
+'
+' The .bat is resolved from this script's own folder, so the repo works from
+' wherever it is cloned and no username appears in the file.
+Dim sh, fso, here, rc
 Set sh = CreateObject("WScript.Shell")
-rc = sh.Run(Chr(34) & "C:\Users\hp\Desktop\deu-door-ai-agent\run_daily.bat" & Chr(34), 0, True)
+Set fso = CreateObject("Scripting.FileSystemObject")
+here = fso.GetParentFolderName(WScript.ScriptFullName)
+rc = sh.Run(Chr(34) & here & "\run_daily.bat" & Chr(34), 0, True)
 WScript.Quit rc

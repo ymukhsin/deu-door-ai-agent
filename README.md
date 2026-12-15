@@ -144,7 +144,7 @@ notification never fails the sync.
 | `DOOR_PW` | ✅ | DOOR password |
 | `GEMINI_API_KEY` | ✅ | Gemini API key for study notes (without it, downloads still run) |
 | `DOWNLOAD_DIR` | ✅ | Lectures folder, e.g. `G:\My Drive\DEU_Lectures_In` |
-| `AGENT_REPORT_URL` | optional | `https://door-probe.ymukhsinjon.workers.dev/agent` |
+| `AGENT_REPORT_URL` | optional | `https://<your-worker>.workers.dev/agent` |
 | `AGENT_REPORT_KEY` | optional | Shared key accepted by the Worker's `/agent` route |
 
 `.env` is gitignored and ACL-restricted on this machine; never commit it.
@@ -188,9 +188,8 @@ Task Scheduler task **DEU DOOR lecture sync**, daily at **22:30** local time.
 - **Execution limit 2h.** A normal run is ~1 min; the first run of a semester
   (everything new, every summary generated) can take ~20 min.
 - **Log:** `logs/agent.log`, one block per run, ending in `exit=<code>`.
-- `run_hidden.vbs` contains the absolute path to `run_daily.bat` on this
-  machine (`C:\Users\hp\Desktop\deu-door-ai-agent\`); edit that line if the
-  folder moves.
+- `run_hidden.vbs` resolves `run_daily.bat` from its own folder, so the repo
+  works wherever it is cloned — no hardcoded path or username.
 
 Check it:
 
@@ -199,6 +198,10 @@ powershell -Command "Get-ScheduledTaskInfo -TaskName 'DEU DOOR lecture sync'"
 ```
 
 ## Re-registering the task
+
+Before importing, edit `windows-task.xml`: set `<UserId>` to your own
+`whoami` output (`PC-NAME\username`) and the `<Arguments>` /
+`<WorkingDirectory>` paths to where you cloned the repo.
 
 `windows-task.xml` is UTF-8 so it stays editable; `schtasks` wants UTF-16:
 
