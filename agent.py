@@ -328,29 +328,50 @@ def notify(stats, duration_s, error=None):
     if error:
         payload["error"] = error
 
-    try:
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                # Cloudflare answers 403 to the default "Python-urllib/x.y" agent
-                # (bot heuristic); a descriptive one passes. Do not remove.
-                "User-Agent": "deu-door-agent/1.0 (Windows scheduled task)",
-                "X-Agent-Key": key,
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=20) as r:
-            status = r.status
-            body = json.loads(r.read().decode("utf-8") or "{}")
-        ok = bool(body.get("ok"))
-        print(f"   [Notify] {'sent' if ok else 'rejected'} (HTTP {status})")
-        return ok
-    except Exception as e:
-        print(f"   [Notify] failed: {e}")
-        return False
+    last_error = None
+    for attempt in range(1, 4):
+        try:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    # Cloudflare answers 403 to the default "Python-urllib/x.y" agent
+                    # (bot heuristic); a descriptive one passes. Do not remove.
+                    "User-Agent": "deu-door-agent/1.0 (Windows scheduled task)",
+                    "X-Agent-Key": key,
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as r:
+                status = r.status
+                body = json.loads(r.read().decode("utf-8") or "{}")
+            ok = bool(body.get("ok"))
+            print(f"   [Notify] {'sent' if ok else 'rejected'} (HTTP {status})")
+            return ok
+        except Exception as e:
+            last_error = e
+            print(f"   [Notify] attempt {attempt}/3 failed: {e}")
+            if attempt < 3:
+                time.sleep(3 * attempt)
+    print(f"   [Notify] failed: {last_error}")
+    return False
+
+
+async def goto_retry(page, url, *, attempts=3, timeout=60000, wait_until="domcontentloaded"):
+    """DOOR's portal occasionally stalls at the TLS handshake or loads slowly.
+    One retry with a longer timeout turns a lost night into a short delay."""
+    last = None
+    for i in range(attempts):
+        try:
+            return await page.goto(url, wait_until=wait_until, timeout=timeout)
+        except Exception as e:
+            last = e
+            first = str(e).splitlines()[0][:140] if str(e) else type(e).__name__
+            print(f"   [Retry] goto {url} failed (attempt {i+1}/{attempts}): {first}")
+            await asyncio.sleep(3 * (i + 1))
+    raise last
 
 
 async def main():
@@ -378,12 +399,24 @@ async def main():
         page.set_default_timeout(20000)
 
         print("1. Logging into Dong-eui DOOR...")
-        await page.goto(f"{BASE_URL}/Account/Index", wait_until="domcontentloaded")
-        await page.locator("input[type='text']:visible").first.fill(door_id)
-        await page.locator("input[type='password']:visible").first.fill(door_pw)
-        await page.locator("a.btnLogin, button:has-text('로그인'), a:has-text('로그인')").first.click()
-        await page.wait_for_url(lambda url: "Account/Index" not in url, timeout=15000)
-        await page.wait_for_timeout(1500)
+        last_login_error = None
+        for attempt in range(1, 4):
+            try:
+                await goto_retry(page, f"{BASE_URL}/Account/Index")
+                await page.locator("input[type='text']:visible").first.fill(door_id)
+                await page.locator("input[type='password']:visible").first.fill(door_pw)
+                await page.locator("a.btnLogin, button:has-text('로그인'), a:has-text('로그인')").first.click()
+                await page.wait_for_url(lambda url: "Account/Index" not in url, timeout=30000)
+                await page.wait_for_timeout(1500)
+                last_login_error = None
+                break
+            except Exception as e:
+                last_login_error = e
+                first = str(e).splitlines()[0][:140] if str(e) else type(e).__name__
+                print(f"   [Retry] login attempt {attempt}/3 failed: {first}")
+                if attempt == 3:
+                    raise
+                await asyncio.sleep(5 * attempt)
 
         raw_courses = await page.eval_on_selector_all(
             "a[href*='/CRoom/index/']",
@@ -441,7 +474,7 @@ async def main():
             course_lecture_folder.mkdir(parents=True, exist_ok=True)
 
             ref_url = f"{BASE_URL}/CRoom/CourseReference/{course_id}"
-            await page.goto(ref_url, wait_until="domcontentloaded")
+            await goto_retry(page, ref_url)
             await page.wait_for_timeout(1200)
 
             posts = await page.eval_on_selector_all(
@@ -465,7 +498,7 @@ onclick: a.getAttribute('onclick') || ''
 
             for post in top_posts:
                 try:
-                    await page.goto(ref_url, wait_until="domcontentloaded")
+                    await goto_retry(page, ref_url)
                 except Exception:
                     await page.wait_for_load_state("domcontentloaded")
 
