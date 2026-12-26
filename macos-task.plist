@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd LaunchAgent for the DEU DOOR lecture sync (macOS twin of windows-task.xml).
+  Before using: replace YOUR_USERNAME with your macOS short user name (`whoami`)
+  in ProgramArguments and WorkingDirectory, then install:
+
+    cp macos-task.plist ~/Library/LaunchAgents/com.deu.door-agent.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.deu.door-agent.plist
+    launchctl kickstart -k gui/$(id -u)/com.deu.door-agent     # test run now
+
+  If the Mac is asleep at 22:30, launchd runs the job when it wakes (same idea
+  as WakeToRun / StartWhenAvailable on Windows). The user must be logged in for
+  the Google Drive mount to exist.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.deu.door-agent</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>/Users/YOUR_USERNAME/deu-door-ai-agent/run_daily.sh</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/YOUR_USERNAME/deu-door-ai-agent</string>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>22</integer>
+		<key>Minute</key>
+		<integer>30</integer>
+	</dict>
+	<key>RunAtLoad</key>
+	<false/>
+</dict>
+</plist>

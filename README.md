@@ -5,7 +5,7 @@ with Playwright, downloads new **강의자료** (lecture materials) into Google 
 and writes an exam-ready **study-note PDF** next to each new PDF/PPTX using Google
 Gemini — then reports one line to Telegram through the `door-probe` Worker.
 
-No console window, no manual step: Windows Task Scheduler runs it at **22:30**,
+No console window, no manual step: Windows Task Scheduler (or macOS launchd) runs it at **22:30**,
 wakes the laptop if it was asleep, and a run is always logged to `logs/agent.log`.
 
 ---
@@ -58,8 +58,8 @@ Course folder names are sanitised (`\ / * ? : " < > |` → `_`).
 
 ```mermaid
 flowchart LR
-    TS["Windows Task Scheduler\n22:30 daily, WakeToRun"] --> VBS["run_hidden.vbs\n(window style 0)"]
-    VBS --> BAT["run_daily.bat\nlogs/agent.log"]
+    TS["Windows Task Scheduler / macOS launchd\n22:30 daily, runs on wake"] --> VBS["run_hidden.vbs (Win)\nrun_daily.sh (mac)"]
+    VBS --> BAT["run_daily.bat / run_daily.sh\nlogs/agent.log"]
     BAT --> PY["agent.py\nPlaywright (Chromium)"]
     PY -->|login + scrape| DOOR["door.deu.ac.kr"]
     PY -->|new PDF / PPTX| DRIVE["G:\My Drive\nDEU_Lectures_In"]
@@ -115,10 +115,12 @@ notification never fails the sync.
 ```text
 .
 ├── agent.py            # Single-file pipeline: scrape, download, summarize, notify
-├── run_daily.bat       # Task entry point: runs venv python -X utf8, appends to logs/agent.log
+├── run_daily.bat       # Windows task entry point: runs venv python -X utf8, appends to logs/agent.log
 ├── run_hidden.vbs      # Launches the .bat with window style 0 and propagates its exit code
 ├── windows-task.xml    # Task Scheduler definition (UTF-8 XML; import as UTF-16)
-├── requirements.txt    # Pinned freeze of the working venv
+├── run_daily.sh        # macOS/Linux entry point (same log contract as run_daily.bat)
+├── macos-task.plist    # launchd LaunchAgent template (22:30 daily)
+├── requirements.txt    # The five direct dependencies (pinned)
 ├── static/katex/       # Offline KaTeX assets (CSS, JS, fonts, auto-render) — committed
 ├── logs/agent.log      # Run log (gitignored)
 ├── downloaded.json     # State: fno values already downloaded (gitignored)
@@ -127,14 +129,15 @@ notification never fails the sync.
 
 ## Requirements
 
-- Windows with **Python 3.11** and a `venv/` in the project folder
-- `pip install -r requirements.txt` plus the browser binary:
-  `venv\Scripts\python.exe -m playwright install chromium`
-- The runtime imports are `playwright`, `google-genai`, `python-dotenv`,
-  `Markdown`, `python-pptx`. (`requirements.txt` is a full `pip freeze` of the
-  venv, so it also pins unrelated packages — trimming it is safe if you install
-  those five explicitly.)
-- **Google Drive for Desktop** running, so `G:` exists in the logged-on session
+- **Windows 10/11** or **macOS** (the Python agent itself is cross-platform; only
+  the scheduler wrapper differs per OS)
+- **Python 3.11** and a `venv/` in the project folder
+- `pip install -r requirements.txt` (the five direct dependencies) plus the
+  browser binary: `venv\Scripts\python.exe -m playwright install chromium`
+  (macOS/Linux: `venv/bin/python -m playwright install chromium`)
+- **Google Drive for Desktop** running: on Windows it provides `G:`, on macOS
+  the Drive folder lives under
+  `~/Library/CloudStorage/GoogleDrive-<your-email>/My Drive/`
 
 ## Configuration (`.env`)
 
@@ -153,14 +156,22 @@ notification never fails the sync.
 
 ## Run by hand
 
+Windows:
 ```bat
 run_daily.bat
 ```
 
-or directly:
+macOS / Linux:
+```bash
+./run_daily.sh
+```
 
+or directly (either OS):
 ```bat
 venv\Scripts\python.exe -X utf8 agent.py
+```
+```bash
+venv/bin/python -X utf8 agent.py
 ```
 
 `-X utf8` is not optional in some shells — without a UTF-8 stream the first
@@ -171,7 +182,22 @@ console at all.
 
 ## Daily schedule
 
-Task Scheduler task **DEU DOOR lecture sync**, daily at **22:30** local time.
+**Windows:** Task Scheduler task **DEU DOOR lecture sync**, daily at **22:30** local time, launched through `run_hidden.vbs` → `run_daily.bat`.
+
+**macOS:** launchd LaunchAgent `com.deu.door-agent` from `macos-task.plist`, daily at **22:30** local time, launched through `run_daily.sh`:
+
+```bash
+cp macos-task.plist ~/Library/LaunchAgents/com.deu.door-agent.plist
+# edit YOUR_USERNAME in the copy (ProgramArguments + WorkingDirectory)
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.deu.door-agent.plist
+launchctl kickstart -k gui/$(id -u)/com.deu.door-agent    # run once now to test
+launchctl print gui/$(id -u)/com.deu.door-agent | head    # status
+# remove: launchctl bootout gui/$(id -u)/com.deu.door-agent
+```
+
+If the Mac is asleep at 22:30, launchd runs the job when it wakes; the user must be logged in for the Drive folder to exist.
+
+Windows details:
 
 - **Runs as the logged-on user (Interactive).** `G:` is the Google Drive virtual
   drive and exists only inside the user session, so a logged-off machine cannot
@@ -197,7 +223,7 @@ Check it:
 powershell -Command "Get-ScheduledTaskInfo -TaskName 'DEU DOOR lecture sync'"
 ```
 
-## Re-registering the task
+## Re-registering the task (Windows)
 
 Before importing, edit `windows-task.xml`: set `<UserId>` to your own
 `whoami` output (`PC-NAME\username`) and the `<Arguments>` /
@@ -230,7 +256,7 @@ schtasks /create /tn "DEU DOOR lecture sync" /xml C:\absolute\path\windows-task-
 
 | Symptom | Cause / fix |
 | --- | --- |
-| `UnicodeEncodeError` in the log | Ran `agent.py` without `-X utf8` in a non-UTF-8 shell — use `run_daily.bat` or `python -X utf8 agent.py` |
+| `UnicodeEncodeError` in the log | Ran `agent.py` without `-X utf8` in a non-UTF-8 shell — use `run_daily.bat` / `./run_daily.sh` or `python -X utf8 agent.py` |
 | Task did nothing | Check `Get-ScheduledTaskInfo`; needs the user logged in (Drive `G:`) |
 | Visible console when the task runs | Task points at the `.bat` instead of `run_hidden.vbs` |
 | `[Notify] rejected (HTTP 403)` | Missing/renamed `User-Agent` or wrong `AGENT_REPORT_KEY` |
@@ -250,6 +276,5 @@ schtasks /create /tn "DEU DOOR lecture sync" /xml C:\absolute\path\windows-task-
 
 ## Possible next steps
 
-- Trim `requirements.txt` to the five direct dependencies
 - Optional CI (byte-compile `agent.py` + guard `.env`)
 - Compact summaries for `.zip` / `.docx` attachments too
