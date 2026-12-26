@@ -10,6 +10,56 @@ wakes the laptop if it was asleep, and a run is always logged to `logs/agent.log
 
 ---
 
+## Quick start (new machine)
+
+**1. Install the prerequisites**
+- **Python 3.11** — <https://www.python.org/downloads/> (on Windows tick *Add python.exe to PATH*)
+- **Google Drive for Desktop** — <https://www.google.com/drive/download/> (sign in; it creates `G:` on Windows and `~/Library/CloudStorage/...` on macOS)
+- **Git** — <https://git-scm.com/downloads> (not needed if you use *Code → Download ZIP*)
+- **Gemini API key** — <https://aistudio.google.com/apikey> (free)
+
+**2. Get the code**
+```bash
+git clone https://github.com/ymukhsin/deu-door-ai-agent.git
+cd deu-door-ai-agent
+```
+
+**3. Create the Drive folder** `DEU_Lectures_In` inside *My Drive*
+- Windows: `G:\My Drive\DEU_Lectures_In`
+- macOS: `~/Library/CloudStorage/GoogleDrive-<your-email>/My Drive/DEU_Lectures_In` (`ls ~/Library/CloudStorage/` shows the exact name)
+
+**4. Create the virtualenv and install**
+
+Windows (PowerShell, inside the repo folder):
+```powershell
+python -m venv venv
+venv\Scripts\python.exe -m pip install -r requirements.txt
+venv\Scripts\python.exe -m playwright install chromium
+```
+
+macOS:
+```bash
+python3.11 -m venv venv
+venv/bin/pip install -r requirements.txt
+venv/bin/python -m playwright install chromium
+```
+
+**5. Create `.env`** in the repo folder (see [Configuration](#configuration-env)):
+```ini
+DOOR_ID=2025xxxxx
+DOOR_PW=your-door-password
+GEMINI_API_KEY=your-gemini-key
+DOWNLOAD_DIR=G:\My Drive\DEU_Lectures_In
+```
+macOS: `DOWNLOAD_DIR=/Users/<you>/Library/CloudStorage/GoogleDrive-<your-email>/My Drive/DEU_Lectures_In`
+(Leave out `AGENT_REPORT_URL`/`AGENT_REPORT_KEY` — they only feed the author's Telegram Worker.)
+
+**6. First run** — Windows: `run_daily.bat`, macOS: `./run_daily.sh`. Watch `logs/agent.log`; new files land in `DEU_Lectures_In/<course>/` and summaries in `DEU_Summaries_Out/<course>/*_Summary.pdf`. The first run can take ~20 min; later runs ~1 min.
+
+**7. Schedule the 22:30 daily run** — see [Daily schedule](#daily-schedule) (Windows: `windows-task.xml`; macOS: `macos-task.plist`).
+
+---
+
 ## What it does
 
 1. **Logs in** to `https://door.deu.ac.kr/Account/Index` with a headless Chromium
@@ -229,11 +279,18 @@ Before importing, edit `windows-task.xml`: set `<UserId>` to your own
 `whoami` output (`PC-NAME\username`) and the `<Arguments>` /
 `<WorkingDirectory>` paths to where you cloned the repo.
 
-`windows-task.xml` is UTF-8 so it stays editable; `schtasks` wants UTF-16:
+`windows-task.xml` is UTF-8 so it stays editable; `schtasks` wants UTF-16, so convert it first.
 
-```bat
+PowerShell (Windows, no extra tools needed):
+```powershell
+$xml = Get-Content .\windows-task.xml -Raw
+Set-Content .\windows-task-utf16.xml -Value $xml -Encoding Unicode
+schtasks /create /tn "DEU DOOR lecture sync" /xml "$PWD\windows-task-utf16.xml" /f
+```
+
+Git Bash users can do the same conversion with `iconv`:
+```bash
 iconv -f UTF-8 -t UTF-16 windows-task.xml > windows-task-utf16.xml
-schtasks /create /tn "DEU DOOR lecture sync" /xml C:\absolute\path\windows-task-utf16.xml /f
 ```
 
 ---
